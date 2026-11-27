@@ -5,7 +5,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-NAME = "plots"
+NAME = "plot_utility"
 
 ## Color and labelling
 SERIES = {
@@ -281,7 +281,7 @@ def run(cfg, dpath) -> None:
     ## Find and load results of eval (evaluate.py writes to dpath / "evaluate")
     raw_path = dpath / "evaluate_utility" / "raw_results.csv"
     if not raw_path.exists():
-        raise FileNotFoundError(f"{raw_path} not found. Run evaluation (Step 4) first.")
+        raise FileNotFoundError(f"{raw_path} not found. Run utility evaluation first.")
     raw = pd.read_csv(raw_path, keep_default_na=False, na_values=[""])
 
     ## Epsilons as tidy labels so config and CSV values match (TRTR has no eps and stays empty)

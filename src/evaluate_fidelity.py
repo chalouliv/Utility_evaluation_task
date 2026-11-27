@@ -104,6 +104,19 @@ def to_long(uni: pd.DataFrame, bi: pd.DataFrame) -> pd.DataFrame:
     )
     return pd.concat([uni, bi], ignore_index=True)
 
+def split_real(real: pd.DataFrame, seed: int) -> tuple[pd.DataFrame, pd.DataFrame]:
+    ## Random 50/50 split of the real data: scoring one half against the other gives the
+    ## score two samples from the same distribution get, i.e. a realistic ceiling for synthetic data
+    shuffled = real.sample(frac=1, random_state=seed)
+    half = len(shuffled) // 2
+    return shuffled.iloc[:half], shuffled.iloc[half:]
+
+
+def score_pair(real: pd.DataFrame, other: pd.DataFrame, categ: list[str], coefficient: str, n_bins: int) -> pd.DataFrame:
+    ## Univariate + bivariate scores of `other` against `real`, in long format
+    uni = score_one_dimensional(real, other, categ)
+    bi = score_two_dimensional(real, other, categ, coefficient, n_bins)
+    return to_long(uni, bi)
 
 def run(cfg, dpath) -> None:
     ## score between real train and each synthetic train dataset, save mean and std of each run across each eps
@@ -112,9 +125,10 @@ def run(cfg, dpath) -> None:
     raw_results_path = out_dir / "raw_results.csv"
     summary_path = out_dir / "summary.csv"
 
-    coef = cfg["fidelity"]["coefficient"]  ## NB: key spelled as in config
+    coef = cfg["fidelity"]["coefficient"] 
     n_bins = cfg["fidelity"]["n_bins"]
-    baseline = cfg["fidelity"]["baseline"]  ## not used yet
+    baseline = cfg["fidelity"]["baseline"]  ## if true, also score real half vs real half
+    base_seed = cfg["run"]["seed"]  ## not called `seed`: the loop below reuses that name
     categorical = [name for name, spec in cfg["data"]["columns"].items() if spec["type"] == "categorical"]
 
     if raw_results_path.exists() and summary_path.exists():
@@ -135,19 +149,25 @@ def run(cfg, dpath) -> None:
         syn = pd.read_csv(pair["train"])
         syn = syn[real.columns]  ## same column order as real
 
-        uni = score_one_dimensional(real, syn, categorical)
-        bi = score_two_dimensional(real, syn, categorical, coef, n_bins)
+        run_scores = score_pair(real, syn, categorical, coef, n_bins)
+        scores.append(run_scores.assign(comparison="synthetic", eps=eps, seed=seed))
 
-        run_scores = to_long(uni, bi).assign(eps=eps, seed=seed)
-        scores.append(run_scores)
+    ## Baseline: one random split of the real data, real half vs real half.
+    ## eps is left empty: the baseline has no privacy budget, and plotting code that groups by eps skips it.
+    if baseline:
+        half_a, half_b = split_real(real, base_seed)
+        run_scores = score_pair(half_a, half_b, categorical, coef, n_bins)
+        scores.append(run_scores.assign(comparison="baseline", eps=np.nan, seed=base_seed))
+
     raw = pd.concat(scores, ignore_index=True)
-    raw = raw[["eps", "seed", "dimension", "feature", "column_1", "column_2", "type",
-                       "metric", "score", "real_correlation", "synthetic_correlation"]]
+    raw = raw[["comparison", "eps", "seed", "dimension", "feature", "column_1", "column_2", "type",
+               "metric", "score", "real_correlation", "synthetic_correlation"]]
     raw.to_csv(raw_results_path, index=False)
 
     ## Summary: mean and std across runs and features, for each eps and metric
+    ## dropna=False keeps the baseline rows (eps is empty for them)
     summary = (
-        raw.groupby(["eps", "dimension", "metric"], sort=True)
+        raw.groupby(["comparison", "eps", "dimension", "metric"], sort=True, dropna=False)
         .agg(
             score_mean=("score", "mean"),
             score_std=("score", "std"),
@@ -159,5 +179,4 @@ def run(cfg, dpath) -> None:
     )
     summary.to_csv(summary_path, index=False)
 
-    print(f"[{NAME}] Wrote {raw_results_path}, {summary_path}")
     print(f"Done {NAME}.")
