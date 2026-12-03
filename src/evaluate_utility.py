@@ -9,7 +9,7 @@ from src import load_real, load_split_synthetic, model_selection
 
 NAME = "evaluate_utility"
 
-WINNERS = {"AGE": "linReg", "PTGENDER": "logL1"}  # from model_selection.csv, change for each task (not ideal)
+WINNERS = {"AGE": "linReg", "PTGENDER": "logL2", "DX_bl": "logL2"}  # from model_selection.csv, change for each task (not ideal)
 
 '''
 def score(y_true, y_pred, task) -> dict:
