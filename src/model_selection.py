@@ -22,14 +22,15 @@ SCORING_BINARY_CLASSIFICATION = {
     "roc_auc": "roc_auc",
     "neg_log_loss": "neg_log_loss"
 }
+## Macro F1 and one-vs-rest ROC-AUC weight every class equally
 SCORING_MULTICLASS_CLASSIFICATION = {
-    "f1": "TBA",
-    "roc_auc": "TBA",
-    "neg_log_loss" : "TBA"
+    "f1": "f1_macro",
+    "roc_auc": "roc_auc_ovr",
+    "neg_log_loss" : "neg_log_loss"
 }
-# NEGATED = {"mae", "rmse", "log_loss"} ## sklearn's "neg_*" flip them back, not using 
+# NEGATED = {"mae", "rmse", "log_loss"} ## sklearn's "neg_*" flip them back, not using
 
-DEFAULT_SELECTION = {"regression": "neg_mae", "classification": "roc_auc"}
+DEFAULT_SELECTION = {"regression": "neg_mae", "classification": "roc_auc", "multiclass": "roc_auc"}
 
 def alpha_grid(cfg) -> np.ndarray:
     grid = cfg["models"]["alpha_grid"]
@@ -55,11 +56,13 @@ def make_preprocess(cfg) -> ColumnTransformer:
         verbose_feature_names_out=False ## keeps og column names
     )
 
-def pipeline(cfg, family: str) -> Pipeline:
+def pipeline(cfg, family: str, task: str = "classification") -> Pipeline:
     ## Scale numeric columns, one-hot encode categoricals, then fit the model.
     ## Ridge/Lasso tune alpha and logistic models tune C by inner CV.
+    ## task "multiclass": the logistic models are multinomial and C is tuned by one-vs-rest ROC-AUC.
     n_folds=cfg["cv"]["n_folds"]
     seed = cfg["run"]["seed"]
+    inner_scoring = "roc_auc_ovr" if task == "multiclass" else "roc_auc"
     if family == "linReg":
         model = LinearRegression()
     elif family == "linRidge":
@@ -80,8 +83,8 @@ def pipeline(cfg, family: str) -> Pipeline:
             Cs=c_grid(cfg), 
             penalty="l1",
             solver="saga", 
-            cv=StratifiedKFold(n_splits=n_folds, shuffle=True, random_state=seed), 
-            scoring = "roc_auc", 
+            cv=StratifiedKFold(n_splits=n_folds, shuffle=True, random_state=seed),
+            scoring = inner_scoring,
             random_state=seed,
             max_iter=5000
         )
@@ -91,7 +94,7 @@ def pipeline(cfg, family: str) -> Pipeline:
             penalty="l2",
             solver="lbfgs", 
             cv=StratifiedKFold(n_splits=n_folds, shuffle=True, random_state=seed),
-            scoring="roc_auc",
+            scoring=inner_scoring,
             random_state=seed,
             max_iter=5000
         )
@@ -119,7 +122,7 @@ def run(cfg, dpath) -> None:
     ## Load real and get list of targets 
     real = load_real.load(cfg)
     targets = cfg["data"]["target"]
-    specs = {name: spec["type"] for name, spec in targets.items()} ## compress targets list
+    specs = {name: load_real.task_of(name, spec) for name, spec in targets.items()} ## regression, classification or multiclass
 
     ## Rows collects results of each model 
     rows = []
@@ -128,7 +131,7 @@ def run(cfg, dpath) -> None:
 
     ## Loop over each target and isolate appropriate X and y
     for target, task in specs.items():
-        data = load_real.get_xy(real, "train", target, task)
+        data = load_real.get_xy(real, "train", target, cfg["data"])
         X = data["X"]
         y = data["y"] #already encoded if needed 
 
@@ -137,13 +140,15 @@ def run(cfg, dpath) -> None:
             families, scoring, cv = REGRESSION_FAMILIES, SCORING_REGRESSION, KFold(n_splits=n_folds, shuffle=True, random_state=seed)
         elif task == "classification":
             families, scoring, cv = CLASSIFICATION_FAMILIES, SCORING_BINARY_CLASSIFICATION, StratifiedKFold(n_splits=n_folds, shuffle=True, random_state=seed)
+        elif task == "multiclass":
+            families, scoring, cv = CLASSIFICATION_FAMILIES, SCORING_MULTICLASS_CLASSIFICATION, StratifiedKFold(n_splits=n_folds, shuffle=True, random_state=seed)
         else:
             raise ValueError(f"Unknown type {task} for target {target}") ## Error if task is unrecognized 
         ## print(f"[{NAME}] {target} ({task}): X={X.shape}, families={families}")
 
         for family in families:
             ## create new unfited model with innerCV for hyperparameter tuning
-            pipe = pipeline(cfg, family)
+            pipe = pipeline(cfg, family, task)
 
             ## run outer loop of cross validation 
             result = cross_validate(pipe, X, y, cv=cv, scoring=scoring, return_estimator=True)

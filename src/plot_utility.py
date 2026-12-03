@@ -310,13 +310,17 @@ def run(cfg, dpath) -> None:
     if coefs_path.exists():
         coefs = pd.read_csv(coefs_path, keep_default_na=False, na_values=[""])
         coefs["eps"] = coefs["eps"].map(lambda e: eps_key(e) if pd.notna(e) else None)
-        for target in coefs["target"].unique():
+        ## Multiclass targets have one coefficient per class and feature, which these plots do not show
+        multi = set(coefs.loc[coefs["class"].notna(), "target"]) if "class" in coefs else set()
+        for target in multi:
+            print(f"[plots] {target} is multiclass, skipping coefficient plots.")
+        for target in [t for t in coefs["target"].unique() if t not in multi]:
             name = f"{target.lower()}_coefficients.png"
             jobs.append((name, lambda p, t=target: plot_coefs(coefs, t, eps, p)))
 
         ## Zero-coefficient heatmap for classification targets only (those with ROC-AUC in raw_results)
         clf = raw.loc[raw["roc_auc"].notna(), "target"].unique() if "roc_auc" in raw else []
-        for target in clf:
+        for target in [t for t in clf if t not in multi]:
             name = f"{target.lower()}_zero_coefficients.png"
             jobs.append((name, lambda p, t=target: plot_zeros(coefs, t, eps, p)))
     else:
@@ -328,7 +332,9 @@ def run(cfg, dpath) -> None:
     if preds_path.exists():
         preds = pd.read_csv(preds_path, keep_default_na=False, na_values=[""])
         preds["eps"] = preds["eps"].map(lambda e: eps_key(e) if pd.notna(e) else None)
-        for target in preds.loc[preds["y_pred"].notna(), "target"].unique():
+        ## Multiclass predictions are class codes, not probabilities, so they get no distribution plot
+        has_pred = preds["y_pred"].notna() & (preds["task"] != "multiclass")
+        for target in preds.loc[has_pred, "target"].unique():
             name = f"{target.lower()}_prediction_distributions.png"
             jobs.append((name, lambda p, t=target: plot_predictions(preds, t, eps, p)))
     else:

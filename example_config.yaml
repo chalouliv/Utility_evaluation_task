@@ -15,7 +15,16 @@ paths:
   synth_dir: path/to/output/directory/of/synthesis/method
 
 data:
-  target: AGE
+  # One entry per target. type is regression or classification. A binary
+  # classification target names its positive class (encoded 1, every other
+  # label 0). A multiclass target lists its classes instead (classes[i] -> i);
+  # it is scored by balanced accuracy, macro F1 and one-vs-rest ROC-AUC.
+  target:
+    AGE: {type: regression}
+    PTGENDER: {type: classification, positive_class: Male}
+    # DX_bl: {type: classification, classes: [CN, MCI, AD]}
+  # Left out of the features, along with every target.
+  exclude_columns: [DX_bl]
   synth_file_pattern: "eps_{eps}_seed_{seed}"  # {eps} is a number or the literal "none" (synthesis without DP).
   eps: [1, 2, 4, 8, 16, 32, "none"]
   seeds: [1, 2, 3, 4, 5]

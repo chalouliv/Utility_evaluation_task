@@ -28,8 +28,9 @@ def score(y_true, y_pred, task) -> dict:
         }
 '''
 
-def predict_and_score(task: str, pipe, X, y):
-    ## Returns (scores, predictions): predicted values for regression, P(positive class) for classification.
+def predict_and_score(task: str, pipe, X, y, n_classes=None):
+    ## Returns (scores, predictions): predicted values for regression, P(positive class) for classification,
+    ## predicted class code for multiclass (n_classes is the length of the target's classes list).
     ## Predictions are kept out of the scores dict so raw_results.csv stays one number per cell.
     if task == "regression" :
         y_pred = pipe.predict(X)
@@ -37,6 +38,20 @@ def predict_and_score(task: str, pipe, X, y):
             "mae": mean_absolute_error(y, y_pred),
             "rmse": root_mean_squared_error(y, y_pred),
             "r2": r2_score(y, y_pred),
+        }, y_pred
+    elif task == "multiclass":
+        ## Probabilities for every class code 0..K-1. A model trained on a synthetic set that lacks
+        ## a class has no column for it, so that class gets probability 0.
+        labels = np.arange(n_classes)
+        proba = np.zeros((len(X), n_classes))
+        proba[:, pipe.classes_] = pipe.predict_proba(X)
+        y_pred = proba.argmax(axis=1)
+        ## One-vs-rest ROC-AUC is undefined when the test set lacks a class
+        has_all = set(labels) <= set(np.unique(y))
+        return {
+            "balanced_accuracy": balanced_accuracy_score(y, y_pred),
+            "f1": f1_score(y, y_pred, labels=labels, average="macro", zero_division=0),
+            "roc_auc": roc_auc_score(y, proba, multi_class="ovr", labels=labels) if has_all else np.nan
         }, y_pred
     else: #task == "classification"
         y_proba = pipe.predict_proba(X)[:, 1]
@@ -48,17 +63,28 @@ def predict_and_score(task: str, pipe, X, y):
         }, y_proba
     
 
-def fit(cfg, family: str, X, y, features) -> dict:
+def fit(cfg, family: str, X, y, features, task: str = "regression", classes=None) -> dict:
     ## Fit a fresh pipeline of the winning family
-    pipe = model_selection.pipeline(cfg, family)
+    pipe = model_selection.pipeline(cfg, family, task)
     pipe.fit(X, y)
     C = model_selection.chosen_C(pipe)
 
-    ## collect coefficients for later (need to add)
+    ## Coefficients: one row per class for multiclass (coef_ is classes x features), else one row.
+    ## Rows are labelled with the class name from the config, or None.
     model = pipe[-1]
     names = pipe[:-1].get_feature_names_out(features)
-    coef = pd.Series(np.ravel(model.coef_), index=names)
-    intercept = float(np.ravel(model.intercept_)[0])
+    coef = np.atleast_2d(model.coef_)
+    intercept = np.ravel(model.intercept_)
+    ## A multiclass target trained on a set with only two of its classes gives a binary model,
+    ## whose single row of coefficients is for the second class it saw.
+    if task != "multiclass":
+        row_labels = [None]
+    elif len(coef) == 1:
+        row_labels = [classes[model.classes_[1]]]
+    else:
+        row_labels = [classes[k] for k in model.classes_]
+    coef = pd.DataFrame(coef, columns=names, index=row_labels)
+    intercept = pd.Series(intercept, index=row_labels)
     return {"pipe": pipe, "coef": coef, "intercept": intercept, "C": C}
 
 
@@ -112,33 +138,29 @@ def run(cfg, dpath):
 
     ## Targets and their task type, e.g. {"AGE": "regression", "PTGENDER": "classification"}
     targets = cfg["data"]["target"]
-    specs = {name: spec["type"] for name, spec in targets.items()} ## compress targets list
+    specs = {name: load_real.task_of(name, spec) for name, spec in targets.items()} ## regression, classification or multiclass
+    ## Class names of each multiclass target, indexed by code
+    classes = {name: targets[name].get("classes") for name in targets}
 
     rows = []
     coefs = [] 
     c = []
 
     ## Record coefficients + intercept of a fitted model
+    ## "class" is the class the coefficient belongs to for multiclass targets, else empty
     def add_coefs(target, comparison, train_set, eps, seed, fit_result):
-        for feature, value in fit_result["coef"].items():
-            coefs.append({
-                "target": target,
-                "comparison": comparison,
-                "train_set": train_set,
-                "eps": eps,
-                "seed": seed,
-                "feature": feature,
-                "coef": value,
-            })
-        coefs.append({
-            "target": target,
-            "comparison": comparison,
-            "train_set": train_set,
-            "eps": eps,
-            "seed": seed,
-            "feature": "(intercept)",
-            "coef": fit_result["intercept"],
-        })
+        for cls, row in fit_result["coef"].iterrows():
+            for feature, value in [*row.items(), ("(intercept)", fit_result["intercept"][cls])]:
+                coefs.append({
+                    "target": target,
+                    "comparison": comparison,
+                    "train_set": train_set,
+                    "eps": eps,
+                    "seed": seed,
+                    "class": cls,
+                    "feature": feature,
+                    "coef": value,
+                })
 
     ## Easier for collection
     def add_row(target, comparison, train_set, test_set, eps, seed, n_train, c, scores):
@@ -159,9 +181,11 @@ def run(cfg, dpath):
 
     ## Score a fitted pipeline on (X, y), add the row, and keep the per-row predictions
     def score_and_record(target, task, comparison, train_set, test_set, eps, seed, n_train, c, pipe, X, y):
-        scores, y_pred = predict_and_score(task, pipe, X, y)
+        n_classes = len(classes[target]) if task == "multiclass" else None
+        scores, y_pred = predict_and_score(task, pipe, X, y, n_classes)
         add_row(target, comparison, train_set, test_set, eps, seed, n_train, c, scores)
-        classes = getattr(pipe, "classes_", None) if task == "classification" else None
+        ## Label of code 1 from the config, e.g. "Male", so plots name the class rather than "1"
+        positive = targets[target]["positive_class"] if task == "classification" else None
         preds.append(pd.DataFrame({
             "target": target,
             "task": task,
@@ -171,8 +195,8 @@ def run(cfg, dpath):
             "eps": eps,
             "seed": seed,
             "y_true": np.asarray(y),
-            "y_pred": np.asarray(y_pred),  # regression: predicted value; classification: P(positive class)
-            "positive_class": classes[1] if classes is not None else None,
+            "y_pred": np.asarray(y_pred),  # regression: predicted value; classification: P(positive class); multiclass: predicted class code
+            "positive_class": positive,
         }))
 
     ## Fit and predict for TRTR: train real, test real (the baseline), per target.
@@ -184,7 +208,7 @@ def run(cfg, dpath):
 
     for target, task in specs.items():
         ## Isolate X and y for each target
-        train, test = load_real.get_xy(real, "train", target, task), load_real.get_xy(real, "test", target, task)
+        train, test = load_real.get_xy(real, "train", target, cfg["data"]), load_real.get_xy(real, "test", target, cfg["data"])
         X_tr, y_tr = train["X"], train["y"]
         X_te, y_te = test["X"], test["y"]
         real_xy[target] = (X_tr, y_tr, X_te, y_te)
@@ -193,13 +217,13 @@ def run(cfg, dpath):
         features = X_tr.columns.tolist()
 
         # Fit fresh model of winning type for each task
-        real_fits[target] = fit(cfg, WINNERS[target], X_tr, y_tr, features)
+        real_fits[target] = fit(cfg, WINNERS[target], X_tr, y_tr, features, task, classes[target])
 
         ## Suffle y for each target in train 
         y_tr_shuffled = y_tr.sample(frac=1).to_numpy()
 
         # Fit null model of winning type for each task 
-        null_fits[target] = fit(cfg, WINNERS[target], X_tr, y_tr_shuffled, features)
+        null_fits[target] = fit(cfg, WINNERS[target], X_tr, y_tr_shuffled, features, task, classes[target])
 
         ## Record coefficients for real and null fits
         add_coefs(target, "TRTR", "real", None, None, real_fits[target])
@@ -232,7 +256,7 @@ def run(cfg, dpath):
             features = X_real_tr.columns.tolist()
             
             ## Isolate target from synthetic
-            syn_tr, syn_te = load_real.get_xy(syn, "train", target, task), load_real.get_xy(syn, "test", target, task)
+            syn_tr, syn_te = load_real.get_xy(syn, "train", target, cfg["data"]), load_real.get_xy(syn, "test", target, cfg["data"])
             X_syn_tr, y_syn_tr = syn_tr["X"], syn_tr["y"]
             X_syn_te, y_syn_te = syn_te["X"], syn_te["y"]
 
@@ -244,7 +268,7 @@ def run(cfg, dpath):
                              real_pipe, X_syn_te, y_syn_te)
 
             ## TSTR: train synthetic, test real
-            syn_fit = fit(cfg, WINNERS[target], X_syn_tr, y_syn_tr, features)
+            syn_fit = fit(cfg, WINNERS[target], X_syn_tr, y_syn_tr, features, task, classes[target])
             ## Record coefficients of the synthetic fit (shared by TSTR and TSTS)
             add_coefs(target, "TSTR", "synthetic", eps, seed, syn_fit)
             score_and_record(target, task, "TSTR", "synthetic", "real", eps, seed, len(X_syn_tr), syn_fit["C"],
