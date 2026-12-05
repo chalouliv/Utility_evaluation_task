@@ -12,17 +12,19 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from src.plot_utility import (BASELINE_COLOR, CLASS_COLORS, GRID_COLOR, NULL_COLOR,
+from src.plot_utility import (BASELINE_COLOR, GRID_COLOR, NULL_COLOR,
                           eps_key, eps_positions, style_axes, seed_stats, save)
 
 NAME = "plot_fidelity"
 
 ## One colour per metric family. "CorrelationSimilarity (Pearson)" etc. map to "CorrelationSimilarity"
+## Own colours (green, purple) rather than CLASS_COLORS, so changing them leaves plot_utility untouched
+FIDELITY_COLORS = ["#3a8f4a", "#8e44ad"]
 METRIC_STYLE = {
-    "KSComplement": {"color": CLASS_COLORS[0], "label": "KS complement (numerical)", "short": "KS"},
-    "TVComplement": {"color": CLASS_COLORS[1], "label": "TV complement (categorical)", "short": "TV"},
-    "CorrelationSimilarity": {"color": CLASS_COLORS[0], "label": "Correlation similarity (num | num)", "short": "Corr"},
-    "ContingencySimilarity": {"color": CLASS_COLORS[1], "label": "Contingency similarity (pairs with a categorical)", "short": "Cont"},
+    "KSComplement": {"color": FIDELITY_COLORS[0], "label": "KS complement (numerical)", "short": "KS"},
+    "TVComplement": {"color": FIDELITY_COLORS[1], "label": "TV complement (categorical)", "short": "TV"},
+    "CorrelationSimilarity": {"color": FIDELITY_COLORS[0], "label": "Correlation similarity (num | num)", "short": "Corr"},
+    "ContingencySimilarity": {"color": FIDELITY_COLORS[1], "label": "Contingency similarity (pairs with a categorical)", "short": "Cont"},
 }
 SCORE_LABEL = "Score (1 = identical to real)"
 
@@ -101,24 +103,29 @@ def plot_summary(raw, dimension, eps, pos, path) -> None:
     families = [f for f in METRIC_STYLE if f in set(runs["family"])]
     unit = "feature" if dimension == "univariate" else "pair"
 
-    fig, axes = plt.subplots(1, len(families), figsize=(5.5 * len(families), 4.5),
+    fig, axes = plt.subplots(1, len(families), figsize=(8 * len(families), 4.5),
                              squeeze=False, sharey=True)
     for ax, fam in zip(axes.flat, families):
         r = runs[runs["family"] == fam]
         s = METRIC_STYLE[fam]
-        for col, ls, marker, lab in (("mean", "-", "o", f"mean across {unit}s"),
-                                     ("worst", "--", "o", f"worst {unit} (per run)")):
+        ## No connecting lines: mean and worst told apart by marker (circle vs triangle)
+        for col, marker, lab in (("mean", "o", f"mean across {unit}s"),
+                                 ("worst", "v", f"worst {unit} (per run)")):
             st = seed_stats(r, col, eps)
             ax.errorbar([pos[e] for e in st.index], st["mean"], yerr=st["std"],
-                        color=s["color"], linestyle=ls, marker=marker, markersize=8,
-                        linewidth=2, capsize=3, label=lab)
+                        color=s["color"], linestyle="none", marker=marker, markersize=4,
+                        elinewidth=1, capsize=2, label=lab)
 
         ## Name the feature/pair that is most often the worst at each ε
+        ## Pairs ("col_1 | col_2") are stacked on two lines so neighbouring labels do not overlap
         worst = seed_stats(r, "worst", eps)
         mode = r.groupby("eps")["worst_feature"].agg(lambda x: x.value_counts().index[0])
+        ## Anchored at the bottom of the error bar (mean - sd; sd is NaN with a single run)
         for e in worst.index:
-            ax.annotate(mode[e], (pos[e], worst.loc[e, "mean"]), textcoords="offset points",
-                        xytext=(0, -14), ha="center", fontsize=6, color=NULL_COLOR)
+            bottom = worst.loc[e, "mean"] - np.nan_to_num(worst.loc[e, "std"])
+            ax.annotate(mode[e].replace(" | ", "\n"), (pos[e], bottom),
+                        textcoords="offset points", xytext=(0, -4), ha="center", va="top",
+                        fontsize=6, color=NULL_COLOR, linespacing=1.1)
 
         ## Baseline (real half vs real half): dashed = mean across features, dotted = worst feature
         b = base.loc[base["family"] == fam, "score"]
@@ -130,7 +137,8 @@ def plot_summary(raw, dimension, eps, pos, path) -> None:
         style_axes(ax, eps, pos)
         ax.set_ylim(top=1.02)
         ax.set_title(s["label"], fontsize=10)
-        ax.legend(frameon=False, fontsize=8, loc="best")
+        ## Legend outside, to the right of each panel (baseline values differ per panel)
+        ax.legend(frameon=False, fontsize=8, bbox_to_anchor=(1.02, 1), loc="upper left")
     axes.flat[0].set_ylabel(SCORE_LABEL)
 
     n_runs = runs.groupby("eps")["seed"].nunique().max()
@@ -165,3 +173,4 @@ def run(cfg, dpath) -> None:
         draw(path)
 
     return print(f"Done {NAME}.")
+

@@ -75,20 +75,23 @@ def plot_metrics(raw, target, metrics, eps, pos, path) -> None:
     fig, axes = plt.subplots(1, len(metrics), figsize=(5 * len(metrics), 4.5), squeeze=False)
 
     for ax, metric in zip(axes.flat, metrics):
-        for comp in ("TSTR", "TSTS", "TRTS"):  # can add back "TSTS", "TRTS"
+        comps = ("TSTR", "TSTS", "TRTS")  # can add back "TSTS", "TRTS"
+        step = 0.15  # small horizontal offset so the comparisons at one ε don't overlap
+        for k, comp in enumerate(comps):
             stats = seed_stats(raw[raw["comparison"] == comp], metric, eps)
             s = SERIES[comp]
+            shift = (k - (len(comps) - 1) / 2) * step
             ax.errorbar(
-                [pos[e] for e in stats.index], stats["mean"], yerr=stats["std"],
-                color=s["color"], marker=s["marker"], markersize=8, linewidth=2,
-                capsize=3, label=s["label"],
+                [pos[e] + shift for e in stats.index], stats["mean"], yerr=stats["std"],
+                color=s["color"], marker=s["marker"], markersize=4, linestyle="none",
+                elinewidth=1, capsize=2, label=s["label"],
             )
-        ## Reference lines: TRTR baseline and null (shuffled-label) model
-        for comp, color in (("TRTR", BASELINE_COLOR), ("NULL", NULL_COLOR)):
+        ## Reference lines: TRTR baseline (dashed) and null (shuffled-label) model (dotted)
+        for comp, color, ls in (("TRTR", BASELINE_COLOR, "--"), ("NULL", NULL_COLOR, ":")):
             vals = raw.loc[raw["comparison"] == comp, metric].dropna()
             if len(vals):
                 val = vals.mean()  # mean in case there are several null runs/seeds
-                ax.axhline(val, color=color, linestyle="--", linewidth=1.5,
+                ax.axhline(val, color=color, linestyle=ls, linewidth=1.5,
                            label=f"{comp} ({val:.3g})")
         style_axes(ax, eps, pos)
         ax.set_ylabel(METRIC_LABELS[metric])
@@ -183,18 +186,19 @@ def plot_C(raw, target, eps, pos, path) -> None:
 
     fig, ax = plt.subplots(figsize=(6, 4.5))
     ## Each run as a faint dot, so ties on the grid are visible
-    ax.scatter(tstr["eps"].map(pos), tstr["C"], color=s["color"], alpha=0.35, s=20, label="TSTR (each run)")
+    ax.scatter(tstr["eps"].map(pos), tstr["C"], color=s["color"], alpha=0.35, s=8, label="TSTR (each run)")
     ## Geometric mean across runs
     gmean = np.exp(np.log(tstr["C"]).groupby(tstr["eps"]).mean())
     gmean = gmean.reindex([e for e in eps if e in gmean.index])
     ax.plot([pos[e] for e in gmean.index], gmean, color=s["color"], marker="o",
-            markersize=8, linewidth=2, label="TSTR (geometric mean)")
+            markersize=4, linestyle="none", label="TSTR (geometric mean)")
 
-    for comp, color in (("TRTR", BASELINE_COLOR), ("NULL", NULL_COLOR)):
+    ## TRTR dashed, NULL dotted (same convention as plot_metrics)
+    for comp, color, ls in (("TRTR", BASELINE_COLOR, "--"), ("NULL", NULL_COLOR, ":")):
         vals = raw.loc[raw["comparison"] == comp, "C"]
         if len(vals):
             val = float(np.exp(np.log(vals).mean()))
-            ax.axhline(val, color=color, linestyle="--", linewidth=1.5, label=f"{comp} ({val:.3g})")
+            ax.axhline(val, color=color, linestyle=ls, linewidth=1.5, label=f"{comp} ({val:.3g})")
 
     style_axes(ax, eps, pos)
     ax.set_yscale("log")
